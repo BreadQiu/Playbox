@@ -76,7 +76,7 @@ async function main() {
 
   try {
     await page.goto(`${baseUrl}/`, { waitUntil: "networkidle" });
-    await page.getByRole("heading", { name: "拖动数字， 拼出刚好 24。" })
+    await page.getByRole("heading", { name: "点选运算符， 拼出刚好 24。" })
       .waitFor();
     const catalogTitle = await page.title();
     if (catalogTitle !== "Blocky 24") {
@@ -98,31 +98,13 @@ async function main() {
     });
     await page.getByRole("button", { name: "关闭帮助" }).click();
 
-    const sourceBox = await page
-      .locator('[data-card-index="0"]')
-      .boundingBox();
-    if (!sourceBox) throw new Error("Missing first game card");
-    await page.mouse.move(
-      sourceBox.x + sourceBox.width / 2,
-      sourceBox.y + sourceBox.height / 2,
-    );
-    await page.mouse.down();
-    await page.mouse.move(
-      sourceBox.x + sourceBox.width / 2 + 14,
-      sourceBox.y + 20,
-      { steps: 5 },
-    );
-
-    const targetBox = await page
-      .locator('[data-target-index="1"][data-operator="+"]')
-      .boundingBox();
-    if (!targetBox) throw new Error("Missing operator target");
-    await page.mouse.move(
-      targetBox.x + targetBox.width / 2,
-      targetBox.y + targetBox.height / 2,
-      { steps: 8 },
-    );
-    await page.mouse.up();
+    await page.locator('[data-card-index="0"]').hover();
+    const add = page.locator('[data-source-index="0"][data-operator="+"]');
+    await add.click();
+    if ((await add.getAttribute("aria-pressed")) !== "true") {
+      throw new Error("The source operator was not selected");
+    }
+    await page.locator('[data-card-index="1"]').click();
 
     const state = JSON.parse(
       await page.evaluate(() => window.render_game_to_text()),

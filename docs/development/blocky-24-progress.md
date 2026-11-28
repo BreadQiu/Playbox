@@ -55,3 +55,9 @@ Original prompt: 设计一个打开即玩的 24 点网页游戏，支持电脑�
 
 - Publish Playbox v0.1.0 and verify the live GitHub Pages URL.
 - Multiplayer is intentionally deferred.
+
+## Operator-first preview
+
+- Restored the v0.6.0 round operator design. Mouse hover and touch activation reveal the operators on one card. Choosing an operator inverts its colors and keeps that ring visible until the next card click or cancellation.
+- The source card remains the left operand and the merged result stays in the target slot. A zero divisor leaves the active operator available for another target.
+- Updated the help demo, catalog copy, and browser checks. The local preview has no release commit.

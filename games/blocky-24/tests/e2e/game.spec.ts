@@ -1,156 +1,17 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-async function dragWithMouse(
-  page: Page,
-  sourceIndex: number,
-  targetIndex: number,
-  operator: string,
-) {
-  const source = page.locator(`[data-card-index="${sourceIndex}"]`);
-  const sourceBox = await source.boundingBox();
-  if (!sourceBox) throw new Error("Source card is not visible");
-
-  await page.mouse.move(
-    sourceBox.x + sourceBox.width / 2,
-    sourceBox.y + sourceBox.height / 2,
-  );
-  await page.mouse.down();
-  await page.mouse.move(
-    sourceBox.x + sourceBox.width / 2 + 12,
-    sourceBox.y + sourceBox.height / 2 + 8,
-    { steps: 4 },
-  );
-  await expect(page.locator("[data-board]")).toHaveClass(/is-dragging/);
-
-  const targetSlot = page.locator(`[data-slot-index="${targetIndex}"]`);
-  const targetBox = await targetSlot.boundingBox();
-  if (!targetBox) throw new Error("Target card is not visible");
-  await page.mouse.move(
-    targetBox.x + targetBox.width / 2,
-    targetBox.y + targetBox.height / 2,
-    { steps: 4 },
-  );
-  await expect(targetSlot).toHaveClass(/is-near/);
-
-  const operatorButton = page.locator(
-    `[data-target-index="${targetIndex}"][data-operator="${operator}"]`,
-  );
-  const operatorBox = await operatorButton.boundingBox();
-  if (!operatorBox) throw new Error("Operator target is not visible");
-
-  await page.mouse.move(
-    operatorBox.x + operatorBox.width / 2,
-    operatorBox.y + operatorBox.height / 2,
-    { steps: 8 },
-  );
-  await expect(
-    page.locator(`[data-slot-index="${targetIndex}"]`),
-  ).toHaveClass(/is-target/);
-  await page.mouse.up();
+function cardAt(page: Page, index: number) {
+  return page.locator(`[data-card-index="${index}"]`);
 }
 
-async function dragWithTouch(
-  page: Page,
-  sourceIndex: number,
-  targetIndex: number,
-  operator: string,
-) {
-  const source = page.locator(`[data-card-index="${sourceIndex}"]`);
-  const sourceBox = await source.boundingBox();
-  if (!sourceBox) throw new Error("Source card is not visible");
-  const start = {
-    x: sourceBox.x + sourceBox.width / 2,
-    y: sourceBox.y + sourceBox.height / 2,
-  };
+function operatorAt(page: Page, index: number, operator: string) {
+  return page.locator(`[data-source-index="${index}"][data-operator="${operator}"]`);
+}
 
-  await source.dispatchEvent("pointerdown", {
-    pointerId: 7,
-    pointerType: "touch",
-    isPrimary: true,
-    bubbles: true,
-    clientX: start.x,
-    clientY: start.y,
-  });
-  await page.evaluate(
-    ({ x, y }) => {
-      window.dispatchEvent(
-        new PointerEvent("pointermove", {
-          pointerId: 7,
-          pointerType: "touch",
-          isPrimary: true,
-          bubbles: true,
-          clientX: x + 14,
-          clientY: y + 12,
-          buttons: 1,
-        }),
-      );
-    },
-    start,
-  );
-
-  const operatorButton = page.locator(
-    `[data-target-index="${targetIndex}"][data-operator="${operator}"]`,
-  );
-
-  const targetSlot = page.locator(`[data-slot-index="${targetIndex}"]`);
-  const targetBox = await targetSlot.boundingBox();
-  if (!targetBox) throw new Error("Target card is not visible");
-  await page.evaluate(
-    ({ x, y }) => {
-      window.dispatchEvent(
-        new PointerEvent("pointermove", {
-          pointerId: 7,
-          pointerType: "touch",
-          isPrimary: true,
-          bubbles: true,
-          clientX: x,
-          clientY: y,
-          buttons: 1,
-        }),
-      );
-    },
-    {
-      x: targetBox.x + targetBox.width / 2,
-      y: targetBox.y + targetBox.height / 2,
-    },
-  );
-  await expect(targetSlot).toHaveClass(/is-near/);
-
-  const operatorBox = await operatorButton.boundingBox();
-  if (!operatorBox) throw new Error("Operator target is not visible");
-
-  await page.evaluate(
-    ({ x, y }) => {
-      window.dispatchEvent(
-        new PointerEvent("pointermove", {
-          pointerId: 7,
-          pointerType: "touch",
-          isPrimary: true,
-          bubbles: true,
-          clientX: x,
-          clientY: y,
-          buttons: 1,
-        }),
-      );
-    },
-    {
-      x: operatorBox.x + operatorBox.width / 2,
-      y: operatorBox.y + operatorBox.height / 2,
-    },
-  );
-  await expect(
-    page.locator(`[data-slot-index="${targetIndex}"]`),
-  ).toHaveClass(/is-target/);
-  await page.evaluate(() => {
-    window.dispatchEvent(
-      new PointerEvent("pointerup", {
-        pointerId: 7,
-        pointerType: "touch",
-        isPrimary: true,
-        bubbles: true,
-      }),
-    );
-  });
+async function mergeWithClick(page: Page, sourceIndex: number, targetIndex: number, operator: string) {
+  await cardAt(page, sourceIndex).hover();
+  await operatorAt(page, sourceIndex, operator).click();
+  await cardAt(page, targetIndex).click();
 }
 
 async function enableUnsolvableSetting(page: Page) {
@@ -203,7 +64,7 @@ test("tactile audio preview is available from its own URL", async ({ page }) => 
     lastCue: null,
   });
   await expect(page.getByRole("button", { name: "静音" })).toBeVisible();
-  await dragWithMouse(page, 0, 1, "+");
+  await mergeWithClick(page, 0, 1, "+");
   state = await page.evaluate(() =>
     JSON.parse(window.render_game_to_text()),
   );
@@ -212,7 +73,7 @@ test("tactile audio preview is available from its own URL", async ({ page }) => 
     supported: true,
     lastCue: "merge",
   });
-  expect(state.audio.cueCount).toBeGreaterThanOrEqual(3);
+  expect(state.audio.cueCount).toBe(2);
   await expect
     .poll(async () => {
       const current = await page.evaluate(() =>
@@ -323,24 +184,12 @@ test("opens the animated tutorial before a playable board", async ({ page }) => 
   await expect(tutorial.locator(".tutorial-demo")).toBeVisible();
   await expect(tutorial.locator(".tutorial-goal")).toHaveCount(0);
   const summary = tutorial.locator(".tutorial-demo .help-summary");
-  const caption = tutorial.locator(".tutorial-caption");
   await expect(summary).toHaveText("用四张数字牌算出 24");
-  await expect(caption).toHaveText("拖到运算符上，松手合并");
-  const summaryBox = await summary.boundingBox();
-  const captionBox = await caption.boundingBox();
-  if (!summaryBox || !captionBox) {
-    throw new Error("Tutorial instruction is not visible");
-  }
-  expect(summaryBox.y + summaryBox.height).toBeLessThanOrEqual(captionBox.y);
+  await expect(tutorial.locator(".tutorial-caption")).toHaveCount(0);
   await expect(tutorial.locator(".tutorial-source")).toHaveText("4");
   await expect(tutorial.locator(".tutorial-operator")).toHaveText("×");
   await expect(tutorial.locator(".tutorial-target")).toHaveText("6");
   await expect(tutorial.locator(".tutorial-result")).toHaveText("24");
-  expect(
-    await tutorial
-      .locator(".tutorial-source")
-      .evaluate((element) => getComputedStyle(element).backgroundColor),
-  ).toBe("rgb(79, 195, 247)");
   expect(
     await tutorial
       .locator(".tutorial-target")
@@ -489,77 +338,23 @@ test("undo and hint controls sit in the game panel", async ({ page }) => {
   ).toHaveCount(0);
 });
 
-test("target operators sit above their card but below other cards", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await dismissTutorial(page);
-  await page.getByRole("button", { name: "换一题" }).click();
+test("round operators remain reachable when the pointer leaves the card face", async ({ page }) => {
+  await page.goto("/?puzzle=6,2,8,4");
+  await cardAt(page, 0).hover();
+  const operator = operatorAt(page, 0, "+");
+  const bounds = await operator.boundingBox();
+  if (!bounds) throw new Error("Missing visible operator");
 
-  const source = page.locator('[data-card-index="0"]');
-  const sourceBox = await source.boundingBox();
-  if (!sourceBox) throw new Error("Source card is not visible");
-  await page.mouse.move(
-    sourceBox.x + sourceBox.width / 2,
-    sourceBox.y + sourceBox.height / 2,
-  );
-  await page.mouse.down();
-  await page.mouse.move(
-    sourceBox.x + sourceBox.width / 2 + 12,
-    sourceBox.y + sourceBox.height / 2 + 8,
-    { steps: 4 },
-  );
-  await expect(page.locator("[data-board]")).toHaveClass(/is-dragging/);
-
-  const target = page.locator('[data-slot-index="1"]');
-  const targetBox = await target.boundingBox();
-  if (!targetBox) throw new Error("Target card is not visible");
-  await page.mouse.move(
-    targetBox.x + targetBox.width / 2,
-    targetBox.y + targetBox.height / 2,
-    { steps: 6 },
-  );
-  await expect(target).toHaveClass(/is-near/);
-
-  const layers = await page.evaluate(() => {
-    const layer = (selector: string) => {
-      const element = document.querySelector<HTMLElement>(selector);
-      if (!element) throw new Error(`Missing ${selector}`);
-      return Number.parseInt(getComputedStyle(element).zIndex, 10);
-    };
-    const targetSlot = document.querySelector<HTMLElement>(
-      '[data-slot-index="1"]',
-    );
-    if (!targetSlot) throw new Error("Missing target slot");
-    return {
-      ownCard: Number.parseInt(
-        getComputedStyle(targetSlot.querySelector(".number-card") as Element)
-          .zIndex,
-        10,
-      ),
-      ownOperator: Number.parseInt(
-        getComputedStyle(targetSlot.querySelector(".operator-ring") as Element)
-          .zIndex,
-        10,
-      ),
-      otherCards: Array.from(
-        document.querySelectorAll<HTMLElement>(
-          '.number-card[data-card-index]:not([data-card-index="1"])',
-        ),
-      ).map((card) => Number.parseInt(getComputedStyle(card).zIndex, 10)),
-      tools: layer(".frame-tools"),
-      ghost: layer(".drag-ghost"),
-    };
-  });
-  expect(layers.ownOperator).toBeGreaterThan(layers.ownCard);
-  for (const otherCard of layers.otherCards) {
-    expect(otherCard).toBeGreaterThan(layers.ownOperator);
-  }
-  expect(layers.ownCard).toBeGreaterThan(layers.tools);
-  for (const otherCard of [...layers.otherCards, layers.ownOperator]) {
-    expect(layers.ghost).toBeGreaterThan(otherCard);
-  }
-  await page.mouse.up();
+  await page.mouse.move(bounds.x + 8, bounds.y + 13, { steps: 12 });
+  await expect(page.locator("[data-operator]:hover")).toHaveCount(1);
+  await operator.click();
+  await expect(operator).toHaveAttribute("aria-pressed", "true");
+  await cardAt(page, 1).click();
+  await expect(cardAt(page, 1)).toHaveText("8");
+  await expect(page.locator('[data-source-index="1"]:visible')).toHaveCount(4);
+  await expect(page.locator('[data-operator][aria-pressed="true"]')).toHaveCount(0);
+  await page.locator(".timer").hover();
+  await expect(page.locator("[data-operator]:visible")).toHaveCount(0);
 });
 
 test("opens settings with range and unsolvable choices", async ({ page }) => {
@@ -686,7 +481,7 @@ test("gameplay controls do not add post-click animations", async ({ page }) => {
       .evaluate((bubble) => getComputedStyle(bubble).animationName),
   ).toBe("none");
 
-  await dragWithMouse(page, 0, 1, "-");
+  await mergeWithClick(page, 0, 1, "-");
   const undo = page.getByRole("button", { name: "撤销" });
   await undo.click();
   expect(
@@ -787,7 +582,7 @@ test("manual solvable check after a wrong merge keeps the timer running", async 
 }) => {
   await page.goto("/?puzzle=6,2,8,4");
   await enableUnsolvableSetting(page);
-  await dragWithMouse(page, 0, 1, "-");
+  await mergeWithClick(page, 0, 1, "-");
 
   const solution = page.locator('[data-action="solution"]');
   await expect(solution).toHaveText("无解");
@@ -819,9 +614,9 @@ test("manual solvable check after a wrong merge keeps the timer running", async 
 test("a wrong final result keeps timing until next or undo", async ({ page }) => {
   await page.goto("/?puzzle=6,2,8,4");
   await enableUnsolvableSetting(page);
-  await dragWithMouse(page, 0, 1, "+");
-  await dragWithMouse(page, 2, 3, "+");
-  await dragWithMouse(page, 1, 3, "+");
+  await mergeWithClick(page, 0, 1, "+");
+  await mergeWithClick(page, 2, 3, "+");
+  await mergeWithClick(page, 1, 3, "+");
 
   let state = await page.evaluate(() =>
     JSON.parse(
@@ -899,7 +694,7 @@ for (const viewport of [
   });
 }
 
-test("mouse drag merges in source-op-target order", async ({ page }) => {
+test("choosing a source operator then a card merges in source-op-target order", async ({ page }) => {
   await page.goto("/?puzzle=6,2,8,4");
   expect(
     await page
@@ -907,7 +702,7 @@ test("mouse drag merges in source-op-target order", async ({ page }) => {
       .first()
       .evaluate((card) => getComputedStyle(card, "::after").content),
   ).toBe("none");
-  await dragWithMouse(page, 0, 1, "-");
+  await mergeWithClick(page, 0, 1, "-");
 
   await expect(page.locator('[data-slot-index="0"] [data-card-index]')).toHaveCount(
     0,
@@ -923,105 +718,43 @@ test("mouse drag merges in source-op-target order", async ({ page }) => {
   await expect(page.getByRole("button", { name: "撤销" })).toBeEnabled();
 });
 
-test("touch pointer drag merges a tile", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/?puzzle=6,2,8,4");
-  await dragWithTouch(page, 0, 1, "+");
+test("touch taps switch the visible operators and merge a tile", async ({ browser, baseURL }) => {
+  const page = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 }, hasTouch: true });
+  try {
+    await page.goto("/?puzzle=6,2,8,4");
+    await expect(page.locator("[data-operator]:visible")).toHaveCount(0);
+    await cardAt(page, 0).tap();
+    await expect(page.locator('[data-source-index="0"]:visible')).toHaveCount(4);
+    await cardAt(page, 2).tap();
+    await expect(page.locator('[data-source-index="2"]:visible')).toHaveCount(4);
+    await expect(page.locator('[data-source-index="0"]:visible')).toHaveCount(0);
+    await operatorAt(page, 2, "÷").tap();
+    await expect(operatorAt(page, 2, "÷")).toHaveAttribute("aria-pressed", "true");
+    await operatorAt(page, 2, "÷").tap();
+    await expect(operatorAt(page, 2, "÷")).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator('[data-source-index="2"]:visible')).toHaveCount(4);
+    await operatorAt(page, 2, "÷").tap();
+    await cardAt(page, 2).tap();
+    await expect(page.locator("[data-operator]:visible")).toHaveCount(0);
+    await expect(page.locator("[data-card-index]")).toHaveCount(4);
 
-  await expect(page.locator('[data-card-index="1"] .card-value')).toHaveText("8");
-  await expect(
-    page.locator('[data-card-index="1"] .card-expression'),
-  ).toHaveCount(0);
-});
-
-test("a second pointer cannot replace an active drag", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/?puzzle=6,2,8,4");
-  const first = page.locator('[data-card-index="0"]');
-  const firstBox = await first.boundingBox();
-  if (!firstBox) throw new Error("First card is not visible");
-
-  await page.mouse.move(firstBox.x + 20, firstBox.y + 20);
-  await page.mouse.down();
-  await page.mouse.move(firstBox.x + 40, firstBox.y + 40, { steps: 4 });
-  await expect(page.locator(".drag-ghost")).toHaveCount(1);
-
-  const second = page.locator('[data-card-index="1"]');
-  const secondBox = await second.boundingBox();
-  if (!secondBox) throw new Error("Second card is not visible");
-  await second.dispatchEvent("pointerdown", {
-    pointerId: 2,
-    pointerType: "touch",
-    isPrimary: false,
-    bubbles: true,
-    clientX: secondBox.x + 20,
-    clientY: secondBox.y + 20,
-  });
-  await page.evaluate(
-    ({ x, y }) => {
-      window.dispatchEvent(
-        new PointerEvent("pointermove", {
-          pointerId: 2,
-          pointerType: "touch",
-          bubbles: true,
-          clientX: x + 20,
-          clientY: y + 20,
-          buttons: 1,
-        }),
-      );
-    },
-    { x: secondBox.x, y: secondBox.y },
-  );
-
-  await expect(page.locator(".drag-ghost")).toHaveCount(1);
-  await expect(page.locator('[data-slot-index="0"]')).toHaveClass(/is-source/);
-  await expect(page.locator('[data-slot-index="1"]')).not.toHaveClass(
-    /is-source/,
-  );
-});
-
-test("window blur cancels an active drag", async ({ page }) => {
-  await page.goto("/?puzzle=6,2,8,4");
-  const source = page.locator('[data-card-index="0"]');
-  const box = await source.boundingBox();
-  if (!box) throw new Error("Source card is not visible");
-
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width / 2 + 24, box.y + 20, { steps: 5 });
-  await expect(page.locator(".drag-ghost")).toHaveCount(1);
-
-  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
-  await expect(page.locator(".drag-ghost")).toHaveCount(0);
-  await expect(page.locator("[data-board]")).not.toHaveClass(/is-dragging/);
-  const state = await page.evaluate(() =>
-    JSON.parse(
-      (
-        window as Window & { render_game_to_text: () => string }
-      ).render_game_to_text(),
-    ),
-  );
-  expect(state.drag).toBeNull();
-  await page.mouse.up();
-});
-
-test("lost pointer capture cancels an active drag", async ({ page }) => {
-  await page.goto("/?puzzle=6,2,8,4");
-  const source = page.locator('[data-card-index="0"]');
-  const box = await source.boundingBox();
-  if (!box) throw new Error("Source card is not visible");
-
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width / 2 + 24, box.y + 20, { steps: 5 });
-  await source.dispatchEvent("lostpointercapture", {
-    bubbles: true,
-    pointerId: 1,
-  });
-
-  await expect(page.locator(".drag-ghost")).toHaveCount(0);
-  await expect(page.locator("[data-board]")).not.toHaveClass(/is-dragging/);
-  await page.mouse.up();
+    await cardAt(page, 2).tap();
+    await operatorAt(page, 2, "÷").tap();
+    await cardAt(page, 1).tap();
+    await expect(cardAt(page, 1)).toHaveText("4");
+    await expect(page.locator("[data-operator]:visible")).toHaveCount(4);
+    await expect(page.locator('[data-source-index="1"]:visible')).toHaveCount(4);
+    await expect(page.locator('[data-operator][aria-pressed="true"]')).toHaveCount(0);
+    await operatorAt(page, 1, "+").tap();
+    await cardAt(page, 0).tap();
+    await expect(cardAt(page, 0)).toHaveText("10");
+    await expect(page.locator('[data-source-index="0"]:visible')).toHaveCount(4);
+    await operatorAt(page, 0, "-").tap();
+    await page.locator(".timer").tap();
+    await expect(page.locator("[data-operator]:visible")).toHaveCount(0);
+  } finally {
+    await page.close();
+  }
 });
 
 test("the game still opens when localStorage access is blocked", async ({
@@ -1044,7 +777,7 @@ test("the game still opens when localStorage access is blocked", async ({
 
 test("all displayed numbers use the A-scheme numeric font", async ({ page }) => {
   await page.goto("/?puzzle=6,2,8,4");
-  await dragWithMouse(page, 0, 1, "+");
+  await mergeWithClick(page, 0, 1, "+");
 
   for (const selector of [
     ".brand",
@@ -1110,7 +843,7 @@ test("cards use unique regular colors and keep a stable appearance", async ({
     expect(Math.abs(appearance.tilt)).toBeLessThanOrEqual(3.2);
   }
 
-  await dragWithMouse(page, 0, 1, "+");
+  await mergeWithClick(page, 0, 1, "+");
   const afterMerge = await readAppearances();
   const mergedAppearance = afterMerge["1"] as {
     color: string;
@@ -1134,305 +867,113 @@ test("cards use unique regular colors and keep a stable appearance", async ({
   expect(await readAppearances()).toEqual(initial);
 });
 
-test("invalid drops leave the board unchanged", async ({ page }) => {
+test("hover reveals one card silently and the selected operator inverts and locks that card", async ({ page }) => {
   await page.goto("/?puzzle=6,2,8,4");
-  const before = await page.evaluate(() =>
-    (window as Window & { render_game_to_text: () => string })
-      .render_game_to_text(),
-  );
-  const source = page.locator('[data-card-index="0"]');
-  const box = await source.boundingBox();
-  if (!box) throw new Error("Source card is not visible");
+  const readState = () => page.evaluate(() => JSON.parse(window.render_game_to_text()));
+  const visible = page.locator("[data-operator]:visible");
+  const initial = await readState();
+  await expect(visible).toHaveCount(0);
 
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + 30, box.y + 20, { steps: 5 });
-  await page.mouse.move(5, 5, { steps: 5 });
-  await page.mouse.up();
+  await cardAt(page, 0).hover();
+  await expect(page.locator('[data-source-index="0"]:visible')).toHaveCount(4);
+  await cardAt(page, 1).hover();
+  await expect(page.locator('[data-source-index="1"]:visible')).toHaveCount(4);
+  await expect(visible).toHaveCount(4);
+  await page.locator(".timer").hover();
+  await expect(visible).toHaveCount(0);
+  expect((await readState()).audio.cueCount).toBe(initial.audio.cueCount);
 
-  await expect(page.locator("[data-card-index]")).toHaveCount(4);
-  const after = await page.evaluate(() =>
-    (window as Window & { render_game_to_text: () => string })
-      .render_game_to_text(),
-  );
-  expect(JSON.parse(after).slots).toEqual(JSON.parse(before).slots);
+  await cardAt(page, 0).hover();
+  const subtract = operatorAt(page, 0, "-");
+  const subtractFace = subtract.locator(".operator-visual");
+  await expect(subtractFace).toHaveCSS("background-color", "rgb(45, 36, 22)");
+  await subtract.hover();
+  await expect(subtractFace).toHaveCSS("scale", "1.2");
+  await cardAt(page, 0).hover();
+  await expect(subtractFace).toHaveCSS("scale", "none");
+  await subtract.click();
+  await expect(subtractFace).toHaveCSS("background-color", "rgb(255, 248, 219)");
+  await expect(subtractFace).toHaveCSS("color", "rgb(45, 36, 22)");
+  expect((await readState()).audio.lastCue).toBe("operator");
+
+  await cardAt(page, 1).hover();
+  await expect(cardAt(page, 1)).toHaveClass(/is-hovered/);
+  await expect(page.locator('[data-source-index="1"]:visible')).toHaveCount(0);
+  await expect(subtract).toHaveAttribute("aria-pressed", "true");
+  await operatorAt(page, 0, "+").click();
+  await expect(subtract).toHaveAttribute("aria-pressed", "false");
+  await expect(operatorAt(page, 0, "+")).toHaveAttribute("aria-pressed", "true");
+  await operatorAt(page, 0, "+").click();
+  await expect(operatorAt(page, 0, "+")).toHaveAttribute("aria-pressed", "false");
+  await expect(visible).toHaveCount(4);
+  await operatorAt(page, 0, "+").click();
+  await cardAt(page, 0).click();
+  await expect(visible).toHaveCount(4);
+  expect((await readState()).selectedOperation).toBeNull();
+  await page.locator(".timer").hover();
+  await expect(visible).toHaveCount(0);
+  expect((await readState()).slots).toEqual(initial.slots);
 });
 
-test("zero targets expose a disabled division target", async ({ page }) => {
-  await page.goto("/?puzzle=1,0,2,3");
-  const source = page.locator('[data-card-index="0"]');
-  const box = await source.boundingBox();
-  if (!box) throw new Error("Source card is not visible");
+test("clearing an operator restores hover while the pointer stays on a card", async ({ page }) => {
+  await page.goto("/?puzzle=8,0,2,4");
+  await cardAt(page, 0).hover();
+  await operatorAt(page, 0, "÷").click();
 
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + 24, box.y + 18, { steps: 5 });
+  const zero = cardAt(page, 1);
+  await zero.hover();
+  await expect(zero).not.toHaveClass(/is-hovered/);
+  await page.keyboard.press("Escape");
+  await expect(zero).toHaveClass(/is-hovered/);
+  await expect(operatorAt(page, 1, "+")).toBeVisible();
+  await expect(page.locator('[data-operator][aria-pressed="true"]')).toHaveCount(0);
 
-  await expect(
-    page.locator('[data-target-index="1"][data-operator="÷"]'),
-  ).toBeDisabled();
-  await page.mouse.up();
-});
-
-test("operators appear only near the dragged-over card with a non-overlapping target", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/?puzzle=6,2,8,4");
-  const source = page.locator('[data-card-index="0"]');
-  const sourceBox = await source.boundingBox();
-  const targetSlot = page.locator('[data-slot-index="1"]');
-  const targetBox = await targetSlot.boundingBox();
-  if (!sourceBox || !targetBox) throw new Error("Cards are not visible");
-
-  await page.mouse.move(
-    sourceBox.x + sourceBox.width / 2,
-    sourceBox.y + sourceBox.height / 2,
-  );
-  await page.mouse.down();
-  await page.mouse.move(
-    sourceBox.x + sourceBox.width / 2 + 12,
-    sourceBox.y + sourceBox.height / 2 + 8,
-    { steps: 4 },
-  );
-
-  await expect(targetSlot).not.toHaveClass(/is-near/);
-  expect(
-    await page
-      .locator('[data-target-index="1"][data-operator="+"]')
-      .evaluate((button) => Number(getComputedStyle(button).opacity)),
-  ).toBe(0);
-
-  await page.mouse.move(
-    targetBox.x + targetBox.width / 2,
-    targetBox.y + targetBox.height / 2,
-    { steps: 8 },
-  );
-  await expect(targetSlot).toHaveClass(/is-near/);
-  await expect
-    .poll(() =>
-      page
-        .locator('[data-target-index="1"][data-operator="+"]')
-        .evaluate((button) => Number(getComputedStyle(button).opacity)),
-    )
-    .toBeGreaterThan(0.8);
-
-  await page.waitForTimeout(180);
-  const operatorBox = await page
-    .locator('[data-target-index="1"][data-operator="+"]')
-    .boundingBox();
-  expect(operatorBox?.width).toBeGreaterThanOrEqual(48);
-  expect(operatorBox?.height).toBeGreaterThanOrEqual(48);
-  const dimensions = await page.evaluate(() => ({
-    scrollWidth: document.documentElement.scrollWidth,
-    clientWidth: document.documentElement.clientWidth,
-  }));
-  expect(dimensions.scrollWidth).toBeLessThanOrEqual(dimensions.clientWidth);
-
-  const plusButton = page.locator('[data-target-index="1"][data-operator="+"]');
-  await plusButton.hover();
-  await expect(plusButton).toHaveClass(/is-targeted/);
-  await expect(page.locator(".merge-preview")).toHaveCount(0);
-  await expect(page.getByText(/^= \d/)).toHaveCount(0);
-  await page.waitForTimeout(180);
-  const activeBox = await plusButton.boundingBox();
-  expect(activeBox?.width).toBe(48);
-  const visualSize = await plusButton.evaluate((button) => {
-    const visual =
-      button.querySelector<HTMLElement>(".operator-visual") ?? button;
-    const rect = visual.getBoundingClientRect();
-    return { width: rect.width, height: rect.height };
-  });
-  expect(visualSize.width).toBeGreaterThan(38 * 1.1);
-  await page.mouse.up();
-});
-
-test("operator selection follows the pointer instead of ghost overlap", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/?puzzle=3,5,6,8");
-
-  const source = await page.locator('[data-card-index="0"]').boundingBox();
-  const target = await page.locator('[data-slot-index="1"]').boundingBox();
-  if (!source || !target) throw new Error("Cards are not visible");
-
-  await page.mouse.move(
-    source.x + source.width / 2,
-    source.y + source.height / 2,
-  );
-  await page.mouse.down();
-  await page.mouse.move(
-    source.x + source.width / 2 + 12,
-    source.y + source.height / 2 + 8,
-    { steps: 4 },
-  );
-  await page.mouse.move(
-    target.x + target.width / 2,
-    target.y + target.height / 2,
-    { steps: 6 },
-  );
-
-  const ghostOnlyPoint = {
-    x: target.x + 20,
-    y: target.y + target.height / 2,
-  };
-  const overlap = await page.evaluate((point) => {
-    const ghost = document.querySelector(".drag-ghost")?.getBoundingClientRect();
-    const plus = document
-      .querySelector<HTMLElement>(
-        '[data-target-index="1"][data-operator="+"]',
-      )
-      ?.getBoundingClientRect();
-    if (!ghost || !plus) throw new Error("Drag targets are not visible");
-    const operators = Array.from(
-      document.querySelectorAll<HTMLElement>(
-        '[data-target-index="1"][data-operator]',
-      ),
-    ).map((button) => button.getBoundingClientRect());
-    const width = Math.max(
-      0,
-      Math.min(ghost.right, plus.right) - Math.max(ghost.left, plus.left),
-    );
-    const height = Math.max(
-      0,
-      Math.min(ghost.bottom, plus.bottom) - Math.max(ghost.top, plus.top),
-    );
-    return {
-      ghostOverlapsPlus: width * height > plus.width * plus.height * 0.25,
-      pointerInsideOperator: operators.some(
-        (rect) =>
-          point.x >= rect.left &&
-          point.x <= rect.right &&
-          point.y >= rect.top &&
-          point.y <= rect.bottom,
-      ),
-    };
-  }, ghostOnlyPoint);
-  expect(overlap.ghostOverlapsPlus).toBe(true);
-  expect(overlap.pointerInsideOperator).toBe(false);
-
-  await page.mouse.move(ghostOnlyPoint.x, ghostOnlyPoint.y, { steps: 2 });
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () => JSON.parse(window.render_game_to_text()).drag?.target,
-      ),
-    )
-    .toBeNull();
-
-  const multiply = page.locator('[data-target-index="1"][data-operator="×"]');
-  const multiplyBox = await multiply.boundingBox();
-  if (!multiplyBox) throw new Error("Multiply operator is not visible");
-  await page.mouse.move(
-    multiplyBox.x + multiplyBox.width / 2,
-    multiplyBox.y + multiplyBox.height / 2,
-    { steps: 2 },
-  );
-  await expect(multiply).toHaveClass(/is-targeted/);
-  expect(
-    await page.evaluate(
-      () => JSON.parse(window.render_game_to_text()).drag?.target?.operator,
-    ),
-  ).toBe("×");
-
-  await page.mouse.up();
-  expect(
-    await page.evaluate(
-      () => JSON.parse(window.render_game_to_text()).slots[1].expression,
-    ),
-  ).toBe("(3 × 5)");
-});
-
-test("ghost card overlap wins outside operator hitboxes when choosing the target card", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/?puzzle=3,5,6,8");
-
-  const source = await page.locator('[data-card-index="0"]').boundingBox();
-  const target = await page.locator('[data-card-index="1"]').boundingBox();
-  if (!source || !target) throw new Error("Cards are not visible");
-
-  await page.mouse.move(
-    source.x + source.width / 2,
-    source.y + source.height / 2,
-  );
-  await page.mouse.down();
-  await page.mouse.move(
-    source.x + source.width / 2 + 12,
-    source.y + source.height / 2 + 8,
-    { steps: 4 },
-  );
-  const mismatches: string[] = [];
-  const positions = [
-    { x: target.x - 20, y: target.y + target.height * 1.6 },
-    { x: target.x + 4, y: target.y + target.height * 1.8 },
-    { x: target.x + target.width * 0.35, y: target.y + target.height * 1.7 },
-    { x: target.x + target.width * 0.7, y: target.y + target.height * 1.8 },
-  ];
-  let checked = 0;
-  for (const position of positions) {
-    await page.mouse.move(position.x, position.y, { steps: 1 });
-    await page.waitForTimeout(20);
-    const result = await page.evaluate((point) => {
-      const ghost = document
-        .querySelector(".drag-ghost")
-        ?.getBoundingClientRect();
-      if (!ghost) throw new Error("Drag ghost is not visible");
-
-      let best: { index: number; area: number } | null = null;
-      for (const card of document.querySelectorAll<HTMLElement>(
-        "[data-card-index]",
-      )) {
-        if (card.dataset.cardIndex === "0") continue;
-        const rect = card.getBoundingClientRect();
-        const width = Math.max(
-          0,
-          Math.min(ghost.right, rect.right) - Math.max(ghost.left, rect.left),
-        );
-        const height = Math.max(
-          0,
-          Math.min(ghost.bottom, rect.bottom) - Math.max(ghost.top, rect.top),
-        );
-        const area = width * height;
-        if (!best || area > best.area) {
-          best = { index: Number(card.dataset.cardIndex), area };
-        }
-      }
-
-      const state = JSON.parse(window.render_game_to_text());
-      return {
-        area: best?.area ?? 0,
-        best: best?.index ?? null,
-        target: state.drag?.nearTarget ?? null,
-        pointerInsideOperator: Array.from(
-          document.querySelectorAll<HTMLElement>(
-            "[data-target-index][data-operator]",
-          ),
-        ).some((button) => {
-          const rect = button.getBoundingClientRect();
-          return (
-            point.x >= rect.left &&
-            point.x <= rect.right &&
-            point.y >= rect.top &&
-            point.y <= rect.bottom
-          );
-        }),
-      };
-    }, position);
-    if (result.pointerInsideOperator) continue;
-    if (result.area > 0) checked += 1;
-    if (result.area > 0 && result.target !== result.best) {
-      mismatches.push(
-        `${Math.round(position.x)},${Math.round(position.y)}:${result.target}->${result.best}`,
-      );
-    }
+  for (const slot of [2, 3, 0]) {
+    await cardAt(page, slot).hover();
+    await expect(cardAt(page, slot)).toHaveClass(/is-hovered/);
+    await expect(operatorAt(page, slot, "+")).toBeVisible();
   }
+});
 
-  expect(checked).toBeGreaterThan(0);
-  expect(mismatches).toEqual([]);
-  await page.mouse.up();
+test("clicking board padding and other controls clears a pending operator", async ({ page }) => {
+  await page.goto("/?puzzle=6,2,8,4");
+  const chooseOperator = async () => {
+    await cardAt(page, 0).hover();
+    await operatorAt(page, 0, "+").click();
+  };
+  await chooseOperator();
+  await page.locator("[data-board]").click();
+  await expect(page.locator("[data-operator]:visible")).toHaveCount(0);
+  await chooseOperator();
+  await page.getByRole("button", { name: "提示" }).click();
+  await expect(page.locator("[data-operator]:visible")).toHaveCount(0);
+});
+
+test("division by zero stays silent and preserves the active operator", async ({ page }) => {
+  await page.goto("/?puzzle=8,0,2,3");
+  const readState = () => page.evaluate(() => JSON.parse(window.render_game_to_text()));
+  await cardAt(page, 0).hover();
+  const divide = operatorAt(page, 0, "÷");
+  await divide.click();
+  const zero = cardAt(page, 1);
+  await zero.hover();
+  await expect(zero).toBeDisabled();
+  await expect(zero).not.toHaveClass(/is-hovered/);
+  const before = await readState();
+  await zero.click({ force: true });
+  const after = await readState();
+  expect(after.slots).toEqual(before.slots);
+  expect(after.audio.cueCount).toBe(before.audio.cueCount);
+  await expect(divide).toHaveAttribute("aria-pressed", "true");
+
+  await operatorAt(page, 0, "+").click();
+  await zero.hover();
+  await expect(zero).toBeEnabled();
+  await expect(zero).toHaveClass(/is-hovered/);
+  await divide.click();
+  await cardAt(page, 2).click();
+  await expect(cardAt(page, 2)).toHaveText("4");
+  await expect(page.locator('[data-source-index="2"]:visible')).toHaveCount(4);
 });
 
 for (const viewport of [
@@ -1443,149 +984,34 @@ for (const viewport of [
   { name: "landscape-phone", width: 844, height: 390 },
 ]) {
   test(`${viewport.name} operator hit areas never overlap`, async ({ page }) => {
-    await page.setViewportSize({
-      width: viewport.width,
-      height: viewport.height,
-    });
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
     await page.goto("/?puzzle=6,2,8,4");
-
-    const overlaps = await page.evaluate(() => {
-      const style = document.createElement("style");
-      style.textContent =
-        ".operator, .operator-visual { transition: none !important; }";
-      document.head.append(style);
-      document.querySelector("[data-board]")?.classList.add("is-dragging");
-      document
-        .querySelectorAll("[data-slot-index]")
-        .forEach((slot) => slot.classList.add("is-near"));
-
-      const buttons = Array.from(
-        document.querySelectorAll<HTMLButtonElement>(
-          "[data-target-index][data-operator]",
-        ),
-      );
-      const found: string[] = [];
-      const resized: string[] = [];
-      const readRects = () =>
-        buttons.map((button) => button.getBoundingClientRect());
-      const baseRects = readRects();
-
-      for (const activeButton of buttons) {
-        buttons.forEach((button) => button.classList.remove("is-targeted"));
-        activeButton.classList.add("is-targeted");
-        const rects = readRects();
-        const activeIndex = buttons.indexOf(activeButton);
-        if (
-          rects[activeIndex].width !== baseRects[activeIndex].width ||
-          rects[activeIndex].height !== baseRects[activeIndex].height
-        ) {
-          resized.push(
-            `${activeButton.dataset.targetIndex}${activeButton.dataset.operator}`,
-          );
-        }
-        for (let first = 0; first < rects.length; first += 1) {
-          for (let second = first + 1; second < rects.length; second += 1) {
-            const a = rects[first];
-            const b = rects[second];
-            if (
-              a.left < b.right &&
-              a.right > b.left &&
-              a.top < b.bottom &&
-              a.bottom > b.top
-            ) {
-              found.push(
-                `${activeButton.dataset.targetIndex}${activeButton.dataset.operator}:${first}-${second}`,
-              );
-            }
-          }
-        }
-      }
-      return { found, resized };
-    });
-
-    expect(overlaps.resized).toEqual([]);
-    expect(overlaps.found).toEqual([]);
+    await cardAt(page, 0).hover();
+    const bounds = await page.locator("[data-operator]:visible").evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const { left, right, top, bottom, width, height } = button.getBoundingClientRect();
+        return { left, right, top, bottom, width, height };
+      }),
+    );
+    expect(bounds).toHaveLength(4);
+    for (const [index, box] of bounds.entries()) {
+      expect(box.width).toBeGreaterThanOrEqual(48);
+      expect(box.height).toBeGreaterThanOrEqual(48);
+      expect(box.left).toBeGreaterThanOrEqual(0);
+      expect(box.right).toBeLessThanOrEqual(viewport.width);
+      expect(bounds.slice(index + 1).some((other) =>
+        box.left < other.right && other.left < box.right &&
+        box.top < other.bottom && other.top < box.bottom,
+      )).toBe(false);
+    }
   });
 }
-
-test("a pointer outside the operator hitbox does not select it", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/?puzzle=6,2,8,4");
-  const source = page.locator('[data-card-index="0"]');
-  const sourceBox = await source.boundingBox();
-  const plusButton = page.locator('[data-target-index="1"][data-operator="+"]');
-  if (!sourceBox) throw new Error("Source card is not visible");
-
-  await page.mouse.move(
-    sourceBox.x + sourceBox.width / 2,
-    sourceBox.y + sourceBox.height / 2,
-  );
-  await page.mouse.down();
-  await page.mouse.move(
-    sourceBox.x + sourceBox.width / 2 + 12,
-    sourceBox.y + sourceBox.height / 2 + 8,
-    { steps: 4 },
-  );
-  const targetBox = await page.locator('[data-slot-index="1"]').boundingBox();
-  if (!targetBox) throw new Error("Target card is not visible");
-  await page.mouse.move(
-    targetBox.x + targetBox.width / 2,
-    targetBox.y + targetBox.height / 2,
-    { steps: 8 },
-  );
-
-  const plusBox = await plusButton.boundingBox();
-  if (!plusBox) throw new Error("Operator is not visible");
-  await page.mouse.move(
-    plusBox.x + plusBox.width / 2,
-    targetBox.y + targetBox.height / 2,
-    { steps: 6 },
-  );
-
-  await expect(plusButton).not.toHaveClass(/is-targeted/);
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () => JSON.parse(window.render_game_to_text()).drag?.target,
-      ),
-    )
-    .toBeNull();
-
-  await page.mouse.move(
-    plusBox.x + plusBox.width / 2,
-    plusBox.y + plusBox.height / 2,
-    { steps: 2 },
-  );
-  await expect(plusButton).toHaveClass(/is-targeted/);
-  await page.mouse.up();
-});
-
-test("dragging a card does not scroll the phone page", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/?puzzle=6,2,8,4");
-  await page.evaluate(() => {
-    document.body.style.minHeight = "1600px";
-    window.scrollTo(0, 100);
-  });
-  const source = page.locator('[data-card-index="0"]');
-  const box = await source.boundingBox();
-  if (!box) throw new Error("Source card is not visible");
-
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height + 120, {
-    steps: 8,
-  });
-  await page.mouse.up();
-
-  expect(await page.evaluate(() => window.scrollY)).toBe(100);
-});
 
 test("undo, retry, and new puzzle manage game and timer state", async ({
   page,
 }) => {
   await page.goto("/?puzzle=6,2,8,4");
-  await dragWithMouse(page, 0, 1, "+");
+  await mergeWithClick(page, 0, 1, "+");
   await page.getByRole("button", { name: "撤销" }).click();
 
   await expect(page.locator("[data-card-index]")).toHaveCount(4);
@@ -1645,12 +1071,26 @@ test("settings choices show keyboard focus", async ({ page }) => {
   expect(outline).not.toBe("none");
 });
 
-test("number tiles are not misleading keyboard buttons", async ({ page }) => {
-  await page.goto("/");
-  await dismissTutorial(page);
+test("keyboard opens the source operators, merges, and cancels with Escape", async ({ page }) => {
+  await page.goto("/?puzzle=6,2,8,4");
+  await cardAt(page, 0).press("Space");
+  await expect(cardAt(page, 0)).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Tab");
+  await expect(operatorAt(page, 0, "+")).toBeFocused();
+  await operatorAt(page, 0, "÷").press("Enter");
+  await page.keyboard.press("Tab");
+  await expect(cardAt(page, 1)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(cardAt(page, 1)).toBeFocused();
+  await expect(cardAt(page, 1)).toHaveText("3");
+  await expect(page.locator("[data-operator]:visible")).toHaveCount(0);
 
-  await expect(page.getByRole("button", { name: /^数字 / })).toHaveCount(0);
-  await expect(page.getByRole("img", { name: /^数字 / })).toHaveCount(4);
+  await cardAt(page, 1).press("Enter");
+  await operatorAt(page, 1, "-").press("Enter");
+  await page.keyboard.press("Escape");
+  await expect(cardAt(page, 1)).toBeFocused();
+  await expect(cardAt(page, 1)).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("[data-operator]:visible")).toHaveCount(0);
 });
 
 test("debug text describes the visible board", async ({ page }) => {
@@ -1677,18 +1117,19 @@ test("operators sit at the four corners in arithmetic order", async ({
   page,
 }) => {
   await page.goto("/?puzzle=6,2,8,4");
+  await cardAt(page, 0).hover();
 
   await expect(
-    page.locator('[data-target-index="1"][data-operator="+"]'),
+    page.locator('[data-source-index="0"][data-operator="+"]'),
   ).toHaveClass(/operator-top-left/);
   await expect(
-    page.locator('[data-target-index="1"][data-operator="-"]'),
+    page.locator('[data-source-index="0"][data-operator="-"]'),
   ).toHaveClass(/operator-top-right/);
   await expect(
-    page.locator('[data-target-index="1"][data-operator="×"]'),
+    page.locator('[data-source-index="0"][data-operator="×"]'),
   ).toHaveClass(/operator-bottom-left/);
   await expect(
-    page.locator('[data-target-index="1"][data-operator="÷"]'),
+    page.locator('[data-source-index="0"][data-operator="÷"]'),
   ).toHaveClass(/operator-bottom-right/);
 });
 
@@ -1697,9 +1138,9 @@ test("three merges show the victory state and freeze the timer", async ({
 }) => {
   await page.goto("/?puzzle=6,6,6,6");
   await enableUnsolvableSetting(page);
-  await dragWithMouse(page, 0, 1, "×");
-  await dragWithMouse(page, 2, 3, "+");
-  await dragWithMouse(page, 1, 3, "-");
+  await mergeWithClick(page, 0, 1, "×");
+  await mergeWithClick(page, 2, 3, "+");
+  await mergeWithClick(page, 1, 3, "-");
 
   await expect(page.getByText("漂亮，刚好 24！")).toHaveCount(0);
   await expect(page.locator("[data-result]")).toHaveCount(0);
@@ -1741,6 +1182,9 @@ test("three merges show the victory state and freeze the timer", async ({
     ),
   );
   expect(wonState.status).toBe("won");
+  expect(wonState.selectedOperation).toBeNull();
+  await expect(cardAt(page, 3)).toHaveCSS("background-color", "rgb(36, 217, 125)");
+  await expect(page.locator("[data-operator]:visible")).toHaveCount(0);
   expect(wonState.timer.running).toBe(false);
 
   const elapsedWhenWon = wonState.timer.elapsedMs;
@@ -1786,9 +1230,9 @@ test("the winning card starts the next puzzle with the next sound", async ({
   page,
 }) => {
   await page.goto("/?puzzle=6,6,6,6");
-  await dragWithMouse(page, 0, 1, "×");
-  await dragWithMouse(page, 2, 3, "+");
-  await dragWithMouse(page, 1, 3, "-");
+  await mergeWithClick(page, 0, 1, "×");
+  await mergeWithClick(page, 2, 3, "+");
+  await mergeWithClick(page, 1, 3, "-");
 
   const winningCard = page.locator('[data-action="card-next"]');
   await expect(winningCard).toBeVisible();
@@ -1807,9 +1251,9 @@ test("the winning card starts the next puzzle with the next sound", async ({
 
 test("a loss keeps the timer running until next", async ({ page }) => {
   await page.goto("/?puzzle=1,1,1,1");
-  await dragWithMouse(page, 0, 1, "+");
-  await dragWithMouse(page, 2, 3, "+");
-  await dragWithMouse(page, 1, 3, "+");
+  await mergeWithClick(page, 0, 1, "+");
+  await mergeWithClick(page, 2, 3, "+");
+  await mergeWithClick(page, 1, 3, "+");
 
   await expect(page.getByText(/最后是/)).toHaveCount(0);
   await expect(page.locator("[data-result]")).toHaveCount(0);

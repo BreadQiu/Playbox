@@ -46,7 +46,6 @@ const REGULAR_CARD_COLORS = [
 ] as const;
 const WIN_CARD_COLOR = "#24d97d";
 const LOSS_CARD_COLOR = "#ff3b5c";
-const NEARBY_TARGET_DISTANCE = 44;
 
 const operatorLabels: Record<Operator, string> = {
   "+": "加",
@@ -55,12 +54,10 @@ const operatorLabels: Record<Operator, string> = {
   "÷": "除",
 };
 
-type DragTarget = Readonly<{
-  targetIndex: number;
+type SelectedOperation = Readonly<{
+  sourceSlot: number;
   operator: Operator;
 }>;
-
-type RectLike = Pick<DOMRect, "left" | "right" | "top" | "bottom">;
 
 type CardAppearance = Readonly<{
   color: (typeof REGULAR_CARD_COLORS)[number];
@@ -78,21 +75,6 @@ type PreviousPuzzle = Readonly<{
   expression: string | null;
 }>;
 
-type DragSession = {
-  sourceIndex: number;
-  sourceCard: Card;
-  sourceElement: HTMLElement;
-  pointerId: number;
-  startX: number;
-  startY: number;
-  moved: boolean;
-  ghost: HTMLDivElement | null;
-  ghostWidth: number;
-  ghostHeight: number;
-  nearTargetIndex: number | null;
-  currentTarget: DragTarget | null;
-};
-
 export class TwentyFourApp {
   private readonly root: HTMLElement;
   private readonly timer = new GameTimer();
@@ -108,7 +90,11 @@ export class TwentyFourApp {
   private hasWonThisRound = false;
   private state: GameState;
   private timerInterval: number | undefined;
-  private dragSession: DragSession | null = null;
+  private revealedSlot: number | null = null;
+  private pointerSlot: number | null = null;
+  private revealOnHover = false;
+  private pointerType = "";
+  private selectedOperation: SelectedOperation | null = null;
   private readonly cardAppearances = new Map<string, CardAppearance>();
 
   constructor(root: HTMLElement) {
@@ -272,10 +258,12 @@ export class TwentyFourApp {
               <button class="dialog-close help-close" type="button" aria-label="关闭帮助" data-action="close-tutorial">×</button>
             </header>
 
-            <div class="tutorial-demo" aria-hidden="true">
-              <div class="tutorial-stage">
-                <span class="tutorial-card tutorial-source">4</span>
-                <span class="tutorial-operator">×</span>
+            <div class="tutorial-demo">
+              <div class="tutorial-stage" aria-hidden="true">
+                <span class="tutorial-source-wrap">
+                  <span class="tutorial-card tutorial-source">4</span>
+                  <span class="tutorial-operator">×</span>
+                </span>
                 <span class="tutorial-card tutorial-target">6</span>
                 <span class="tutorial-arrow">→</span>
                 <span class="tutorial-card tutorial-result">24</span>
@@ -283,7 +271,6 @@ export class TwentyFourApp {
               <p class="help-summary" id="help-summary">
                 用四张数字牌算出 <strong>24</strong>
               </p>
-              <span class="tutorial-caption">拖到运算符上，松手合并</span>
             </div>
 
             <div class="tutorial-features">
@@ -367,35 +354,46 @@ export class TwentyFourApp {
         event.preventDefault();
         this.applySettings();
       });
-    this.root
-      .querySelector<HTMLElement>("[data-board]")
-      ?.addEventListener("pointerdown", (event) => {
-        this.beginPointerDrag(event);
-      });
-    this.root
-      .querySelector<HTMLElement>("[data-board]")
-      ?.addEventListener("click", (event) => {
-        const target = event.target;
-        if (
-          target instanceof Element &&
-          target.closest('[data-action="card-next"]')
-        ) {
-          this.beginNewPuzzle();
-        }
-      });
-    this.root
-      .querySelector<HTMLElement>("[data-board]")
-      ?.addEventListener("keydown", (event) => {
-        const target = event.target;
-        if (
-          (event.key === "Enter" || event.key === " ") &&
-          target instanceof Element &&
-          target.closest('[data-action="card-next"]')
-        ) {
-          event.preventDefault();
-          this.beginNewPuzzle();
-        }
-      });
+    const board = this.root.querySelector<HTMLElement>("[data-board]");
+    board?.addEventListener("pointermove", (event) => {
+      if (event.pointerType === "touch" || event.buttons !== 0) return;
+      board.classList.add("has-hover-pointer");
+      const slot = event.target instanceof Element
+        ? event.target.closest<HTMLElement>(".card-slot:not(.is-empty)")
+        : null;
+      this.trackPointerSlot(slot ? Number(slot.dataset.slotIndex) : null);
+    });
+    board?.addEventListener("pointerleave", (event) => {
+      if (event.pointerType !== "touch") this.trackPointerSlot(null);
+    });
+    board?.addEventListener("pointerdown", (event) => {
+      this.pointerType = event.pointerType;
+      if (event.pointerType === "touch") {
+        board.classList.remove("has-hover-pointer");
+        this.pointerSlot = null;
+      }
+    });
+    board?.addEventListener("click", (event) => this.handleBoardClick(event));
+
+    const dismissOutsideBoard = (event: Event) => {
+      if (event.target instanceof Node && !board?.contains(event.target)) {
+        this.clearOperation();
+      }
+    };
+    document.addEventListener("pointerdown", dismissOutsideBoard, true);
+    document.addEventListener("click", dismissOutsideBoard, true);
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      const activeOperator = document.activeElement?.closest<HTMLButtonElement>("[data-operator]");
+      const sourceSlot = this.revealedSlot;
+      if (this.state.status === "playing" && this.pointerSlot !== null) {
+        this.revealedSlot = this.pointerSlot;
+        this.deselectOperator(true);
+      } else {
+        this.clearOperation();
+      }
+      if (activeOperator && sourceSlot !== null) this.focusCard(sourceSlot);
+    });
     this.root
       .querySelector<HTMLButtonElement>('[data-action="undo"]')
       ?.addEventListener("click", () => this.undoMove());
@@ -617,6 +615,7 @@ export class TwentyFourApp {
     this.hasWonThisRound = false;
     this.initialValues = this.createPuzzle();
     this.state = newGame(this.initialValues);
+    this.clearOperation();
     this.resetPuzzleAids();
     this.timer.reset();
     this.timer.start();
@@ -631,6 +630,7 @@ export class TwentyFourApp {
     const previousHintLocks = this.hintLockedByCheck;
     this.cardAppearances.clear();
     this.state = resetRound(this.state, this.initialValues);
+    this.clearOperation();
     this.solutionStep = findSolutionStep(this.initialValues);
     this.solutionExpression = findSolutionExpression(this.initialValues);
     this.hideHint();
@@ -652,6 +652,7 @@ export class TwentyFourApp {
     const nextState = undoGame(this.state);
     if (nextState === this.state) return;
     this.state = nextState;
+    this.clearOperation();
     this.audio.play("undo");
     if (wasLost) {
       this.timer.start();
@@ -661,11 +662,13 @@ export class TwentyFourApp {
     this.updateTimer();
   }
 
-  private renderBoard(): void {
+  private renderBoard(focusSlot: number | null = null): void {
     const board = this.root.querySelector<HTMLElement>("[data-board]");
     if (!board) return;
 
-    board.innerHTML = this.state.slots
+    const { slots, status } = this.state;
+    const canStartNext = status === "won";
+    board.innerHTML = slots
       .map((card, slotIndex) => {
         if (!card) {
           return `
@@ -674,30 +677,29 @@ export class TwentyFourApp {
         }
 
         const appearance = this.getCardAppearance(card);
-        const isFinalCard =
-          this.state.slots.filter((slotCard) => slotCard !== null).length === 1;
-        const cardColor = isFinalCard
-          ? this.state.status === "won"
-            ? WIN_CARD_COLOR
-            : LOSS_CARD_COLOR
-          : appearance.color;
-        const canStartNext = this.state.status === "won" && isFinalCard;
+        const canSelect = status === "playing";
+        const tag = canStartNext || canSelect ? "button" : "div";
+        const cardColor = canStartNext
+          ? WIN_CARD_COLOR
+          : status === "lost"
+            ? LOSS_CARD_COLOR
+            : appearance.color;
         const cardValue = formatCardValue(card);
         return `
           <div class="card-slot slot-${slotIndex}" data-slot-index="${slotIndex}">
-            <div
+            <${tag}
               class="number-card${canStartNext ? " is-next-card" : ""}"
               data-card-index="${slotIndex}"
-              ${canStartNext ? 'data-action="card-next" tabindex="0"' : ""}
-              role="${canStartNext ? "button" : "img"}"
+              ${tag === "button" ? 'type="button"' : 'role="img"'}
+              ${canStartNext ? 'data-action="card-next"' : ""}
+              ${canSelect ? `aria-expanded="false" aria-controls="operators-${slotIndex}"` : ""}
               aria-label="${canStartNext ? "24，计算成功，进入新题" : `数字 ${cardValue}`}"
-              ${canStartNext ? "" : 'aria-description="按住并拖动到另一张数字牌旁边的运算符"'}
               style="--card-color: ${cardColor}; --card-tilt: ${appearance.tilt}deg"
             >
               <span class="card-value ${cardValue.length > 3 ? "is-long" : ""}">${cardValue}</span>
               ${canStartNext ? '<span class="card-next-label" aria-hidden="true">下一题</span>' : ""}
-            </div>
-            ${this.renderOperators(card, slotIndex)}
+            </${tag}>
+            ${canSelect ? this.renderOperators(card, slotIndex) : ""}
           </div>
         `;
       })
@@ -709,6 +711,8 @@ export class TwentyFourApp {
     }
 
     this.renderResult();
+    if (this.revealedSlot !== null) this.syncOperators();
+    if (focusSlot !== null) this.focusCard(focusSlot);
   }
 
   private rememberCurrentPuzzle(): void {
@@ -765,24 +769,19 @@ export class TwentyFourApp {
 
   private renderOperators(card: Card, slotIndex: number): string {
     return `
-      <div class="operator-ring" aria-hidden="true">
-        ${OPERATORS.map((operator, index) => {
-          const position = OPERATOR_POSITIONS[index];
-          const disabled = operator === "÷" && card.value.numerator === 0;
-          return `
-            <button
-              class="operator operator-${position}"
-              type="button"
-              tabindex="-1"
-              data-target-index="${slotIndex}"
-              data-operator="${operator}"
-              aria-label="${operatorLabels[operator]}"
-              ${disabled ? "disabled" : ""}
-            >
-              <span class="operator-visual" aria-hidden="true">${displayOperator(operator)}</span>
-            </button>
-          `;
-        }).join("")}
+      <div class="operator-ring" id="operators-${slotIndex}" hidden>
+        ${OPERATORS.map((operator, index) => `
+          <button
+            class="operator operator-${OPERATOR_POSITIONS[index]}"
+            type="button"
+            data-source-index="${slotIndex}"
+            data-operator="${operator}"
+            aria-label="${formatCardValue(card)} ${operatorLabels[operator]}"
+            aria-pressed="false"
+          >
+            <span class="operator-visual" aria-hidden="true">${displayOperator(operator)}</span>
+          </button>
+        `).join("")}
       </div>
     `;
   }
@@ -880,101 +879,135 @@ export class TwentyFourApp {
     button.setAttribute("aria-label", "检查本题是否有解");
   }
 
-  private beginPointerDrag(event: PointerEvent): void {
-    if (this.state.status !== "playing" || event.button !== 0) {
+  private handleBoardClick(event: MouseEvent): void {
+    if (!(event.target instanceof Element)) return;
+    const button = event.target.closest<HTMLButtonElement>("button");
+    if (!button) {
+      this.clearOperation();
       return;
     }
 
-    const source = (event.target as Element).closest<HTMLElement>(
-      "[data-card-index]",
-    );
-    if (!source) return;
-
-    const sourceIndex = Number(source.dataset.cardIndex);
-    const sourceCard = this.state.slots[sourceIndex];
-    if (!sourceCard) return;
-
-    event.preventDefault();
-    try {
-      source.setPointerCapture(event.pointerId);
-    } catch {
-      // Synthetic pointer events cannot establish pointer capture.
+    const fromKeyboard = event.detail === 0;
+    const fromTouch = !fromKeyboard && this.pointerType === "touch";
+    const fromHoverPointer = !fromKeyboard && !fromTouch &&
+      (this.pointerType === "mouse" || this.pointerSlot === this.revealedSlot);
+    if (button.dataset.action === "card-next") {
+      this.beginNewPuzzle();
+      if (fromKeyboard) this.focusCard(0);
+      return;
     }
 
-    this.dragSession = {
-      sourceIndex,
-      sourceCard,
-      sourceElement: source,
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      moved: false,
-      ghost: null,
-      ghostWidth: 0,
-      ghostHeight: 0,
-      nearTargetIndex: null,
-      currentTarget: null,
-    };
-    window.addEventListener("pointermove", this.handlePointerMove, {
-      passive: false,
-    });
-    window.addEventListener("pointerup", this.handlePointerUp);
-    window.addEventListener("pointercancel", this.handlePointerCancel);
-    window.addEventListener("resize", this.handleResize);
-    window.addEventListener("blur", this.handlePointerCancel);
-    source.addEventListener(
-      "lostpointercapture",
-      this.handleLostPointerCapture,
-    );
+    if (this.state.status !== "playing") return;
+    const operator = OPERATORS.find((value) => value === button.dataset.operator);
+    if (operator) {
+      const sourceSlot = Number(button.dataset.sourceIndex);
+      if (sourceSlot !== this.revealedSlot) return;
+      if (this.selectedOperation?.operator === operator) {
+        this.deselectOperator(fromHoverPointer);
+        return;
+      }
+      this.audio.play("operator");
+      this.selectedOperation = { sourceSlot, operator };
+      this.revealOnHover = false;
+      this.syncOperators();
+      return;
+    }
+
+    const slot = Number(button.dataset.cardIndex);
+    if (!this.state.slots[slot]) return;
+    if (this.selectedOperation) {
+      if (slot === this.selectedOperation.sourceSlot) {
+        if (fromHoverPointer) this.deselectOperator(true);
+        else if (!fromKeyboard) this.clearOperation();
+      } else if (!this.isZeroDivisor(slot)) {
+        this.applyOperation(slot, fromKeyboard, fromTouch);
+      }
+    } else if (fromKeyboard || fromTouch ||
+      (this.pointerType === "pen" && this.pointerSlot !== slot)) {
+      this.revealedSlot = slot;
+      this.revealOnHover = false;
+      this.syncOperators();
+    }
   }
 
-  private readonly handlePointerMove = (event: PointerEvent): void => {
-    const session = this.dragSession;
-    if (!session || event.pointerId !== session.pointerId) return;
-
-    if (!session.moved) {
-      const distance = Math.hypot(
-        event.clientX - session.startX,
-        event.clientY - session.startY,
-      );
-      if (distance < 7) return;
-      this.startVisualDrag(session);
-    }
-
-    event.preventDefault();
-    if (session.ghost) {
-      this.positionDragGhost(session, event.clientX, event.clientY);
-    }
-    this.updateDragTarget(event.clientX, event.clientY);
-  };
-
-  private readonly handlePointerUp = (event: PointerEvent): void => {
-    const session = this.dragSession;
-    if (!session || event.pointerId !== session.pointerId) return;
-
-    const target = session.currentTarget;
-    const wasMoved = session.moved;
-    const sourceIndex = session.sourceIndex;
-    this.finishVisualDrag();
-
-    if (!wasMoved) return;
-    if (!target) {
-      this.rejectSource(sourceIndex);
+  private trackPointerSlot(slot: number | null): void {
+    if (this.pointerSlot === slot &&
+      (this.selectedOperation || slot === null || (this.revealOnHover && this.revealedSlot === slot))) {
       return;
     }
-
-    const result = mergeCards(
-      this.state,
-      sourceIndex,
-      target.targetIndex,
-      target.operator,
-    );
-    if (!result.ok) {
-      this.rejectSource(sourceIndex);
+    this.pointerSlot = slot;
+    if (this.state.status !== "playing") return;
+    if (this.selectedOperation) {
+      this.syncOperators();
       return;
     }
+    if (slot === null && !this.revealOnHover) return;
+    this.revealedSlot = slot;
+    this.revealOnHover = slot !== null;
+    this.syncOperators();
+  }
+
+  private syncOperators(): void {
+    for (const card of this.root.querySelectorAll<HTMLButtonElement>(
+      "button[data-card-index][aria-controls]",
+    )) {
+      const slot = Number(card.dataset.cardIndex);
+      const expanded = slot === this.revealedSlot;
+      const ring = card.nextElementSibling as HTMLElement;
+      card.setAttribute("aria-expanded", String(expanded));
+      const unavailable = this.isZeroDivisor(slot);
+      const hoveredTarget = this.selectedOperation &&
+        slot !== this.selectedOperation.sourceSlot && slot === this.pointerSlot && !unavailable;
+      card.classList.toggle("is-hovered", Boolean(hoveredTarget) || (expanded && this.revealOnHover));
+      if (unavailable) {
+        card.setAttribute("aria-disabled", "true");
+      } else {
+        card.removeAttribute("aria-disabled");
+      }
+      ring.hidden = !expanded;
+      for (const operator of ring.querySelectorAll<HTMLButtonElement>("[data-operator]")) {
+        operator.setAttribute("aria-pressed", String(
+          expanded && operator.dataset.operator === this.selectedOperation?.operator,
+        ));
+      }
+    }
+  }
+
+  private clearOperation(): void {
+    if (this.revealedSlot === null) return;
+    this.revealedSlot = null;
+    this.revealOnHover = false;
+    this.selectedOperation = null;
+    this.syncOperators();
+  }
+
+  private deselectOperator(revealOnHover: boolean): void {
+    this.selectedOperation = null;
+    this.revealOnHover = revealOnHover;
+    if (revealOnHover) this.pointerSlot = this.revealedSlot;
+    this.syncOperators();
+  }
+
+  private isZeroDivisor(slot: number): boolean {
+    return this.selectedOperation?.operator === "÷" &&
+      slot !== this.selectedOperation.sourceSlot &&
+      this.state.slots[slot]?.value.numerator === 0;
+  }
+
+  private focusCard(slot: number): void {
+    this.root
+      .querySelector<HTMLButtonElement>(`button[data-card-index="${slot}"]`)
+      ?.focus({ preventScroll: true });
+  }
+
+  private applyOperation(targetSlot: number, fromKeyboard: boolean, fromTouch: boolean): void {
+    const selection = this.selectedOperation;
+    if (!selection) return;
+    const result = mergeCards(this.state, selection.sourceSlot, targetSlot, selection.operator);
+    if (!result.ok) return;
 
     this.state = result.state;
+    this.clearOperation();
     this.audio.play("merge", Math.max(0, this.state.history.length - 1));
     if (this.state.status === "won") {
       this.hasWonThisRound = true;
@@ -982,309 +1015,19 @@ export class TwentyFourApp {
       this.audio.play("win");
     } else if (this.state.status === "lost") {
       this.audio.play("lose");
+    } else {
+      const hoveringResult = !fromKeyboard && !fromTouch &&
+        (this.pointerType === "mouse" || this.pointerSlot === targetSlot);
+      if (fromTouch || hoveringResult) {
+        this.revealedSlot = targetSlot;
+        this.revealOnHover = hoveringResult;
+        if (hoveringResult) this.pointerSlot = targetSlot;
+      }
     }
     this.hideHint();
-    this.renderBoard();
+    this.renderBoard(fromKeyboard ? targetSlot : null);
     this.updateTimer();
-    this.flashMergedSlot(target.targetIndex);
-  };
-
-  private readonly handlePointerCancel = (): void => {
-    const sourceIndex = this.dragSession?.sourceIndex;
-    this.finishVisualDrag();
-    if (sourceIndex !== undefined) {
-      this.rejectSource(sourceIndex);
-    }
-  };
-
-  private readonly handleResize = (): void => {
-    this.finishVisualDrag();
-  };
-
-  private readonly handleLostPointerCapture = (): void => {
-    this.handlePointerCancel();
-  };
-
-  private startVisualDrag(session: DragSession): void {
-    session.moved = true;
-    this.audio.play("lift");
-    const board = this.root.querySelector<HTMLElement>("[data-board]");
-    const sourceSlot = this.root.querySelector<HTMLElement>(
-      `[data-slot-index="${session.sourceIndex}"]`,
-    );
-    const rect = session.sourceElement.getBoundingClientRect();
-    const computedStyle = window.getComputedStyle(session.sourceElement);
-    const ghostWidth = Math.min(rect.width * 0.74, 96);
-    const ghostHeight = Math.min(rect.height * 0.74, 72);
-    const ghost = document.createElement("div");
-    ghost.className = "drag-ghost";
-    ghost.textContent = formatCardValue(session.sourceCard);
-    ghost.style.setProperty("--ghost-width", `${ghostWidth}px`);
-    ghost.style.setProperty("--ghost-height", `${ghostHeight}px`);
-    ghost.style.setProperty("--ghost-color", computedStyle.backgroundColor);
-    ghost.style.setProperty(
-      "--ghost-tilt",
-      `${this.getCardAppearance(session.sourceCard).tilt - 2}deg`,
-    );
-    document.body.append(ghost);
-    session.ghost = ghost;
-    session.ghostWidth = ghostWidth;
-    session.ghostHeight = ghostHeight;
-
-    board?.classList.add("is-dragging");
-    sourceSlot?.classList.add("is-source");
-    this.updateOperatorLabels(session);
-  }
-
-  private positionDragGhost(
-    session: DragSession,
-    clientX: number,
-    clientY: number,
-  ): void {
-    if (!session.ghost) return;
-    const horizontalMargin = session.ghostWidth / 2 + 8;
-    const left = clamp(clientX, horizontalMargin, window.innerWidth - horizontalMargin);
-    const top = clamp(clientY, session.ghostHeight + 28, window.innerHeight - 8);
-    session.ghost.style.left = `${left}px`;
-    session.ghost.style.top = `${top}px`;
-  }
-
-  private updateOperatorLabels(session: DragSession): void {
-    const sourceValue = formatCardValue(session.sourceCard);
-    this.root
-      .querySelectorAll<HTMLButtonElement>("[data-target-index][data-operator]")
-      .forEach((button) => {
-        const targetIndex = Number(button.dataset.targetIndex);
-        const targetCard = this.state.slots[targetIndex];
-        const operator = button.dataset.operator as Operator;
-        if (targetCard) {
-          button.setAttribute(
-            "aria-label",
-            `${sourceValue} ${operatorLabels[operator]} ${formatCardValue(targetCard)}`,
-          );
-        }
-      });
-  }
-
-  private updateDragTarget(clientX: number, clientY: number): void {
-    const session = this.dragSession;
-    if (!session) return;
-
-    const pointerTargetIndex = this.findNearbyCard(
-      clientX,
-      clientY,
-      session.sourceIndex,
-    );
-    const pointerOperator = this.findOperatorAtPoint(
-      clientX,
-      clientY,
-      pointerTargetIndex,
-    );
-    const nearTargetIndex =
-      pointerOperator && pointerTargetIndex !== null
-        ? pointerTargetIndex
-        : this.findNearbyTarget(clientX, clientY, session);
-    this.updateNearbyTarget(session, nearTargetIndex);
-
-    const operatorButton =
-      pointerOperator ??
-      this.findOperatorAtPoint(clientX, clientY, nearTargetIndex);
-    const nextTarget =
-      operatorButton && nearTargetIndex !== null
-        ? {
-            targetIndex: nearTargetIndex,
-            operator: operatorButton.dataset.operator as Operator,
-          }
-        : null;
-
-    this.updateCurrentTarget(session, nextTarget);
-  }
-
-  private findNearbyTarget(
-    clientX: number,
-    clientY: number,
-    session: DragSession,
-  ): number | null {
-    if (session.ghost) {
-      const ghostRect = session.ghost.getBoundingClientRect();
-      const ghostTarget = this.findOverlappingCard(
-        ghostRect,
-        session.sourceIndex,
-      );
-      if (ghostTarget !== null) return ghostTarget;
-    }
-
-    return this.findNearbyCard(clientX, clientY, session.sourceIndex);
-  }
-
-  private findOverlappingCard(
-    ghostRect: DOMRect,
-    sourceIndex: number,
-  ): number | null {
-    let overlappingIndex: number | null = null;
-    let largestOverlap = 0;
-
-    for (const cardElement of this.root.querySelectorAll<HTMLElement>(
-      "[data-card-index]",
-    )) {
-      const targetIndex = Number(cardElement.dataset.cardIndex);
-      if (targetIndex === sourceIndex || !this.state.slots[targetIndex]) {
-        continue;
-      }
-
-      const overlap = intersectionArea(
-        ghostRect,
-        cardElement.getBoundingClientRect(),
-      );
-      if (overlap > largestOverlap) {
-        largestOverlap = overlap;
-        overlappingIndex = targetIndex;
-      }
-    }
-
-    return overlappingIndex;
-  }
-
-  private findNearbyCard(
-    clientX: number,
-    clientY: number,
-    sourceIndex: number,
-  ): number | null {
-    let nearestIndex: number | null = null;
-    let nearestDistance = Number.POSITIVE_INFINITY;
-
-    for (const cardElement of this.root.querySelectorAll<HTMLElement>(
-      "[data-card-index]",
-    )) {
-      const targetIndex = Number(cardElement.dataset.cardIndex);
-      if (targetIndex === sourceIndex || !this.state.slots[targetIndex]) {
-        continue;
-      }
-
-      const cardRect = cardElement.getBoundingClientRect();
-      const distance = distanceToRect(clientX, clientY, cardRect);
-      if (distance <= NEARBY_TARGET_DISTANCE && distance < nearestDistance) {
-        nearestIndex = targetIndex;
-        nearestDistance = distance;
-      }
-    }
-
-    return nearestIndex;
-  }
-
-  private findOperatorAtPoint(
-    clientX: number,
-    clientY: number,
-    targetIndex: number | null,
-  ): HTMLButtonElement | null {
-    if (targetIndex === null) return null;
-
-    for (const button of this.root.querySelectorAll<HTMLButtonElement>(
-      `[data-target-index="${targetIndex}"][data-operator]`,
-    )) {
-      if (button.disabled) continue;
-      const rect = button.getBoundingClientRect();
-      if (
-        clientX >= rect.left &&
-        clientX <= rect.right &&
-        clientY >= rect.top &&
-        clientY <= rect.bottom
-      ) {
-        return button;
-      }
-    }
-
-    return null;
-  }
-
-  private updateNearbyTarget(
-    session: DragSession,
-    targetIndex: number | null,
-  ): void {
-    if (session.nearTargetIndex === targetIndex) return;
-
-    if (session.nearTargetIndex !== null) {
-      this.root
-        .querySelector<HTMLElement>(
-          `[data-slot-index="${session.nearTargetIndex}"]`,
-        )
-        ?.classList.remove("is-near");
-    }
-    session.nearTargetIndex = targetIndex;
-    if (targetIndex !== null) {
-      this.root
-        .querySelector<HTMLElement>(`[data-slot-index="${targetIndex}"]`)
-        ?.classList.add("is-near");
-    }
-  }
-
-  private updateCurrentTarget(
-    session: DragSession,
-    nextTarget: DragTarget | null,
-  ): void {
-    if (
-      session.currentTarget?.targetIndex === nextTarget?.targetIndex &&
-      session.currentTarget?.operator === nextTarget?.operator
-    ) {
-      return;
-    }
-
-    session.currentTarget = nextTarget;
-    this.root
-      .querySelectorAll(".operator.is-targeted")
-      .forEach((button) => button.classList.remove("is-targeted"));
-    this.root
-      .querySelectorAll(".card-slot.is-target")
-      .forEach((slot) => slot.classList.remove("is-target"));
-
-    if (!nextTarget) return;
-    this.audio.play("operator", OPERATORS.indexOf(nextTarget.operator));
-    const targetSlot = this.root.querySelector<HTMLElement>(
-      `[data-slot-index="${nextTarget.targetIndex}"]`,
-    );
-    const targetOperator = this.root.querySelector<HTMLElement>(
-      `[data-target-index="${nextTarget.targetIndex}"][data-operator="${nextTarget.operator}"]`,
-    );
-    targetSlot?.classList.add("is-target");
-    targetOperator?.classList.add("is-targeted");
-  }
-
-  private finishVisualDrag(): void {
-    if (!this.dragSession) return;
-    const sourceElement = this.dragSession.sourceElement;
-    this.dragSession.ghost?.remove();
-    this.root.querySelector<HTMLElement>("[data-board]")?.classList.remove(
-      "is-dragging",
-    );
-    this.root
-      .querySelectorAll(
-        ".card-slot.is-source, .card-slot.is-target, .card-slot.is-near",
-      )
-      .forEach((slot) =>
-        slot.classList.remove("is-source", "is-target", "is-near"),
-      );
-    this.root
-      .querySelectorAll(".operator.is-targeted")
-      .forEach((button) => button.classList.remove("is-targeted"));
-    window.removeEventListener("pointermove", this.handlePointerMove);
-    window.removeEventListener("pointerup", this.handlePointerUp);
-    window.removeEventListener("pointercancel", this.handlePointerCancel);
-    window.removeEventListener("resize", this.handleResize);
-    window.removeEventListener("blur", this.handlePointerCancel);
-    sourceElement.removeEventListener(
-      "lostpointercapture",
-      this.handleLostPointerCapture,
-    );
-    this.dragSession = null;
-  }
-
-  private rejectSource(sourceIndex: number): void {
-    this.audio.play("invalid");
-    const slot = this.root.querySelector<HTMLElement>(
-      `[data-slot-index="${sourceIndex}"]`,
-    );
-    slot?.classList.add("is-rejected");
-    window.setTimeout(() => slot?.classList.remove("is-rejected"), 300);
+    this.flashMergedSlot(targetSlot);
   }
 
   private flashMergedSlot(targetIndex: number): void {
@@ -1348,13 +1091,8 @@ export class TwentyFourApp {
               }
             : null,
         ),
-        drag: this.dragSession?.moved
-          ? {
-              source: this.dragSession.sourceIndex,
-              nearTarget: this.dragSession.nearTargetIndex,
-              target: this.dragSession.currentTarget,
-            }
-          : null,
+        revealedSlot: this.revealedSlot,
+        selectedOperation: this.selectedOperation,
       });
 
     window.advanceTime = (milliseconds: number) => {
@@ -1402,40 +1140,6 @@ function gearIcon(): string {
       <circle cx="12" cy="13" r="3.1"></circle>
     </svg>
   `;
-}
-
-function distanceToRect(
-  x: number,
-  y: number,
-  rect: DOMRect,
-): number {
-  const horizontalDistance = Math.max(
-    0,
-    rect.left - x,
-    x - rect.right,
-  );
-  const verticalDistance = Math.max(
-    0,
-    rect.top - y,
-    y - rect.bottom,
-  );
-  return Math.hypot(horizontalDistance, verticalDistance);
-}
-
-function intersectionArea(left: RectLike, right: RectLike): number {
-  const width = Math.max(
-    0,
-    Math.min(left.right, right.right) - Math.max(left.left, right.left),
-  );
-  const height = Math.max(
-    0,
-    Math.min(left.bottom, right.bottom) - Math.max(left.top, right.top),
-  );
-  return width * height;
-}
-
-function clamp(value: number, minimum: number, maximum: number): number {
-  return Math.min(Math.max(value, minimum), Math.max(minimum, maximum));
 }
 
 function getBrowserStorage(): StorageLike | undefined {
