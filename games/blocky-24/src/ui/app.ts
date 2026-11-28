@@ -313,6 +313,26 @@ export class TwentyFourApp {
   }
 
   private bindEvents(): void {
+    this.root.addEventListener("click", () => this.audio.unlock(), { capture: true, once: true });
+    let hoveredControl: Element | null = null;
+    this.root.addEventListener("pointerleave", (event) => {
+      if (event.pointerType === "mouse") hoveredControl = null;
+    });
+    this.root.addEventListener("pointermove", (event) => {
+      if (event.pointerType !== "mouse" || !(event.target instanceof Element)) return;
+      const label = event.target.closest("label");
+      const control = label?.querySelector("input") ?? event.target.closest("button, a[href], input");
+      if (control === hoveredControl) return;
+      hoveredControl = control;
+      if (event.buttons !== 0 || !control || control.matches(':disabled, [aria-disabled="true"]')) return;
+      const selection = this.selectedOperation;
+      if (selection && (
+        control.getAttribute("data-card-index") === String(selection.sourceSlot) ||
+        control.hasAttribute("data-operator")
+      )) return;
+      this.audio.play("hover");
+    });
+
     this.root
       .querySelector<HTMLButtonElement>('[data-action="settings"]')
       ?.addEventListener("click", () => {
@@ -914,12 +934,13 @@ export class TwentyFourApp {
     }
 
     const slot = Number(button.dataset.cardIndex);
-    if (!this.state.slots[slot]) return;
+    if (!this.state.slots[slot] || this.isZeroDivisor(slot)) return;
+    if (fromTouch) this.audio.play("operator");
     if (this.selectedOperation) {
       if (slot === this.selectedOperation.sourceSlot) {
         if (fromHoverPointer) this.deselectOperator(true);
         else if (!fromKeyboard) this.clearOperation();
-      } else if (!this.isZeroDivisor(slot)) {
+      } else {
         this.applyOperation(slot, fromKeyboard, fromTouch);
       }
     } else if (fromKeyboard || fromTouch ||

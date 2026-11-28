@@ -2,6 +2,7 @@ import type { StorageLike } from "../core/settings";
 
 export type AudioStyle = "tactile" | "comedy";
 export type AudioCue =
+  | "hover"
   | "lift"
   | "operator"
   | "merge"
@@ -95,15 +96,13 @@ export class GameAudio {
   }
 
   play(cue: AudioCue, variant = 0): void {
+    if (cue === "hover" && (this.muted || this.context?.state !== "running")) return;
     this.lastCue = cue;
     this.cueCount += 1;
     if (this.muted) return;
 
-    const context = this.ensureContext();
-    if (!context) return;
-    if (context.state === "suspended") {
-      void context.resume().catch(() => undefined);
-    }
+    if (cue !== "hover") this.unlock();
+    if (!this.context) return;
 
     if (this.style === "tactile") {
       this.playTactile(cue, variant);
@@ -112,8 +111,17 @@ export class GameAudio {
     }
   }
 
+  unlock(): void {
+    if (this.muted) return;
+    const context = this.ensureContext();
+    if (context?.state === "suspended") {
+      void context.resume().catch(() => undefined);
+    }
+  }
+
   toggleMuted(): boolean {
     this.setMuted(!this.muted);
+    this.unlock();
     saveAudioPreferences({ muted: this.muted }, this.storage);
     return this.muted;
   }
@@ -173,6 +181,7 @@ export class GameAudio {
           filterFrequency: 1400,
         });
         break;
+      case "hover":
       case "operator":
         this.woodClick(820 + variant * 45, 0.11);
         break;
@@ -308,6 +317,7 @@ export class GameAudio {
           q: 0.6,
         });
         break;
+      case "hover":
       case "operator":
         this.tone(610 + variant * 65, {
           duration: 0.11,

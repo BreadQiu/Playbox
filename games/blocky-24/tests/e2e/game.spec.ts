@@ -73,7 +73,6 @@ test("tactile audio preview is available from its own URL", async ({ page }) => 
     supported: true,
     lastCue: "merge",
   });
-  expect(state.audio.cueCount).toBe(2);
   await expect
     .poll(async () => {
       const current = await page.evaluate(() =>
@@ -722,8 +721,10 @@ test("touch taps switch the visible operators and merge a tile", async ({ browse
   const page = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 }, hasTouch: true });
   try {
     await page.goto("/?puzzle=6,2,8,4");
+    const readAudio = () => page.evaluate(() => JSON.parse(window.render_game_to_text()).audio);
     await expect(page.locator("[data-operator]:visible")).toHaveCount(0);
     await cardAt(page, 0).tap();
+    expect(await readAudio()).toMatchObject({ lastCue: "operator", cueCount: 1 });
     await expect(page.locator('[data-source-index="0"]:visible')).toHaveCount(4);
     await cardAt(page, 2).tap();
     await expect(page.locator('[data-source-index="2"]:visible')).toHaveCount(4);
@@ -740,8 +741,10 @@ test("touch taps switch the visible operators and merge a tile", async ({ browse
 
     await cardAt(page, 2).tap();
     await operatorAt(page, 2, "÷").tap();
+    const beforeMerge = (await readAudio()).cueCount;
     await cardAt(page, 1).tap();
     await expect(cardAt(page, 1)).toHaveText("4");
+    expect(await readAudio()).toMatchObject({ lastCue: "merge", cueCount: beforeMerge + 2 });
     await expect(page.locator("[data-operator]:visible")).toHaveCount(4);
     await expect(page.locator('[data-source-index="1"]:visible')).toHaveCount(4);
     await expect(page.locator('[data-operator][aria-pressed="true"]')).toHaveCount(0);
@@ -867,7 +870,7 @@ test("cards use unique regular colors and keep a stable appearance", async ({
   expect(await readAppearances()).toEqual(initial);
 });
 
-test("hover reveals one card silently and the selected operator inverts and locks that card", async ({ page }) => {
+test("hover reveals one card and the selected operator inverts and locks that card", async ({ page }) => {
   await page.goto("/?puzzle=6,2,8,4");
   const readState = () => page.evaluate(() => JSON.parse(window.render_game_to_text()));
   const visible = page.locator("[data-operator]:visible");
@@ -934,6 +937,49 @@ test("clearing an operator restores hover while the pointer stays on a card", as
     await expect(operatorAt(page, slot, "+")).toBeVisible();
   }
 });
+
+for (const sound of ["tactile", "comedy"]) {
+  test(`${sound} plays a hover cue once per enabled control entry`, async ({ page }) => {
+    await page.goto(`/?puzzle=8,0,2,4&sound=${sound}`);
+    await page.getByRole("button", { name: "提示" }).click();
+    const readAudio = () => page.evaluate(() => JSON.parse(window.render_game_to_text()).audio);
+    await expect.poll(async () => (await readAudio()).contextState).toBe("running");
+
+    const start = (await readAudio()).cueCount;
+    const source = cardAt(page, 0);
+    await source.hover();
+    expect(await readAudio()).toMatchObject({ lastCue: "hover", cueCount: start + 1 });
+    await source.hover({ position: { x: 50, y: 50 } });
+    expect((await readAudio()).cueCount).toBe(start + 1);
+
+    await operatorAt(page, 0, "÷").hover();
+    expect((await readAudio()).cueCount).toBe(start + 2);
+    await operatorAt(page, 0, "÷").click();
+    const selected = (await readAudio()).cueCount;
+    await source.hover();
+    await operatorAt(page, 0, "+").hover();
+    await operatorAt(page, 0, "÷").hover();
+    await cardAt(page, 1).hover();
+    expect((await readAudio()).cueCount).toBe(selected);
+
+    await cardAt(page, 2).hover();
+    expect((await readAudio()).cueCount).toBe(selected + 1);
+    const settings = page.getByRole("button", { name: "设置" });
+    await settings.hover();
+    expect((await readAudio()).cueCount).toBe(selected + 2);
+    await settings.click();
+    const opened = (await readAudio()).cueCount;
+    await page.locator(".toggle-row").hover();
+    expect((await readAudio()).cueCount).toBe(opened + 1);
+
+    await page.getByRole("button", { name: "关闭设置" }).click();
+    await page.getByRole("button", { name: "静音" }).click();
+    const muted = (await readAudio()).cueCount;
+    await cardAt(page, 0).hover();
+    await settings.hover();
+    expect((await readAudio()).cueCount).toBe(muted);
+  });
+}
 
 test("clicking board padding and other controls clears a pending operator", async ({ page }) => {
   await page.goto("/?puzzle=6,2,8,4");
